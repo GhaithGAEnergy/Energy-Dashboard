@@ -43,10 +43,13 @@ def load_and_parse_csv(uploaded_file, utility_col_name):
 
     if time_cols and "Day" in df.columns:
         id_vars = [c for c in ["Site", "Day"] if c in df.columns]
-        melted = df.melt(id_vars=id_vars, value_vars=time_cols,
-                         var_name="TimeStr", value_name="kWh")
+        melted = df.melt(
+            id_vars=id_vars,
+            value_vars=time_cols,
+            var_name="TimeStr",
+            value_name="kWh"
+        )
         melted["kWh"] = pd.to_numeric(melted["kWh"], errors="coerce").fillna(0.0)
-        # Combine UK date format (DD/MM/YYYY) with time
         melted["Timestamp"] = pd.to_datetime(
             melted["Day"].astype(str).str.strip() + " " + melted["TimeStr"].str.strip(),
             dayfirst=True,
@@ -74,18 +77,30 @@ if check_password():
     st.title("⚡ GA Energy Portal - Load Profile Dashboard")
 
     # ----------------------------------------------------
-    # 1. BUILDING HOURS & AI API CONFIGURATION
+    # 1. BUILDING HOURS, TARIFFS & AI API CONFIGURATION
     # ----------------------------------------------------
     st.sidebar.header("⚙️ Building Settings")
     open_time = st.sidebar.time_input("Opening Time", pd.to_datetime("08:00").time())
     close_time = st.sidebar.time_input("Closing Time", pd.to_datetime("18:00").time())
+
+    st.sidebar.header("💷 Waste Cost Rates")
+    elec_rate = st.sidebar.number_input(
+        "Electricity Rate (£/kWh)", min_value=0.0, value=0.20, step=0.01, format="%.2f"
+    )
+    gas_rate = st.sidebar.number_input(
+        "Gas Rate (£/kWh)", min_value=0.0, value=0.05, step=0.01, format="%.2f"
+    )
 
     api_key = st.secrets.get("GEMINI_API_KEY", "")
 
     # ----------------------------------------------------
     # 2. FILE UPLOADERS (ELECTRICITY & GAS)
     # ----------------------------------------------------
-    st.markdown("Upload your supplier half-hourly CSV files below. Both the **UsageReport (`Site`, `Day`, `00:00`–`23:30`)** format and standard **`Timestamp`** format are supported.")
+    st.markdown(
+        "Upload your supplier half-hourly CSV files below. Both the "
+        "**UsageReport (`Site`, `Day`, `00:00`–`23:30`)** format and standard "
+        "**`Timestamp`** format are supported."
+    )
 
     up_col1, up_col2 = st.columns(2)
     with up_col1:
@@ -116,13 +131,15 @@ if check_password():
                 existing_days = [d for d in days_order if d in elec_pivot.columns]
                 elec_pivot = elec_pivot.sort_index()
                 fig_elec = px.line(
-                    elec_pivot, x=elec_pivot.index, y=existing_days,
+                    elec_pivot,
+                    x=elec_pivot.index,
+                    y=existing_days,
                     labels={"value": "Avg kWh", "Time": "Time of Day", "variable": "Day"}
                 )
                 st.plotly_chart(fig_elec, use_container_width=True)
 
             ooh_mask = (elec_df["Time"] < open_str) | (elec_df["Time"] > close_str)
-            ooh_elec = elec_df[ooh_mask]["kWh"].sum()
+            ooh_elec = float(elec_df[ooh_mask]["kWh"].sum())
         else:
             st.error("Could not recognise the Electricity CSV format.")
 
@@ -136,26 +153,33 @@ if check_password():
                 existing_days = [d for d in days_order if d in gas_pivot.columns]
                 gas_pivot = gas_pivot.sort_index()
                 fig_gas = px.line(
-                    gas_pivot, x=gas_pivot.index, y=existing_days,
+                    gas_pivot,
+                    x=gas_pivot.index,
+                    y=existing_days,
                     labels={"value": "Avg kWh", "Time": "Time of Day", "variable": "Day"}
                 )
                 st.plotly_chart(fig_gas, use_container_width=True)
 
             ooh_mask = (gas_df["Time"] < open_str) | (gas_df["Time"] > close_str)
-            ooh_gas = gas_df[ooh_mask]["kWh"].sum()
+            ooh_gas = float(gas_df[ooh_mask]["kWh"].sum())
         else:
             st.error("Could not recognise the Gas CSV format.")
 
     # ----------------------------------------------------
-    # 4. OUT-OF-HOURS CONSUMPTION & AI ANALYSIS
+    # 4. OUT-OF-HOURS CONSUMPTION, COST & AI ANALYSIS
     # ----------------------------------------------------
     if has_data:
-        st.markdown("---")
-        st.subheader("🚨 Out-of-Hours Energy Usage Analysis")
+        cost_elec = ooh_elec * elec_rate
+        cost_gas = ooh_gas * gas_rate
+        total_waste_cost = cost_elec + cost_gas
 
-        m1, m2 = st.columns(2)
-        m1.metric("Out-of-Hours Electricity", f"{ooh_elec:,.1f} kWh")
-        m2.metric("Out-of-Hours Gas", f"{ooh_gas:,.1f} kWh")
+        st.markdown("---")
+        st.subheader("🚨 Out-of-Hours Energy Usage & Estimated Waste Cost")
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Out-of-Hours Electricity", f"{ooh_elec:,.1f} kWh", f"£{cost_elec:,.2f}")
+        m2.metric("Out-of-Hours Gas", f"{ooh_gas:,.1f} kWh", f"£{cost_gas:,.2f}")
+        m3.metric("Total Estimated Waste Cost", f"£{total_waste_cost:,.2f}")
 
         if api_key:
             if st.button("🤖 Run AI Out-of-Hours Waste Audit"):
@@ -165,8 +189,9 @@ if check_password():
                 Act as an energy auditor for GA Energy Management.
                 Analyze these building stats:
                 - Building Hours: {open_str} to {close_str}
-                - Total Out-of-Hours Electricity Wasted: {ooh_elec:,.1f} kWh
-                - Total Out-of-Hours Gas Wasted: {ooh_gas:,.1f} kWh
+                - Out-of-Hours Electricity: {ooh_elec:,.1f} kWh (£{cost_elec:,.2f} at £{elec_rate:.2f}/kWh)
+                - Out-of-Hours Gas: {ooh_gas:,.1f} kWh (£{cost_gas:,.2f} at £{gas_rate:.2f}/kWh)
+                - Total Estimated Out-of-Hours Waste Cost: £{total_waste_cost:,.2f}
                 Provide a short, professional 3-bullet summary explaining potential waste sources (e.g., HVAC running overnight, lighting left on) and recommended actions to save cost.
                 """
                 response = model.generate_content(prompt)
